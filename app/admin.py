@@ -1,4 +1,6 @@
 import os
+import hmac
+import hashlib
 import re
 import shutil
 import json
@@ -10,10 +12,12 @@ import base64
 import secrets
 from urllib.parse import urlparse
 
-from flask import Blueprint, render_template, redirect, url_for, request, flash, current_app, abort, jsonify
+from flask import session, Blueprint, render_template, redirect, url_for, request, flash, current_app, abort, jsonify
 from flask_login import login_user, logout_user, login_required, current_user
 from sqlalchemy import func, desc, or_, case, distinct
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only, selectinload
+from werkzeug.exceptions import RequestEntityTooLarge
 from .storage import delete_media, is_managed_media_url, list_media_files, local_path_from_url, media_root, normalize_media_url, rewrite_media_urls, save_file_storage, save_bytes, save_stream
 
 from .models import db, User, AdSlot, SiteSetting, PageView, Post, Category, post_categories, AnalyticsSession
@@ -26,6 +30,7 @@ from .video_generator import (
 )
 from .news_api import search_google_news, generate_article_with_openai, enrich_news_item, test_openai_connection
 from .forms import LoginForm, AdSlotForm, CategoryForm, PostAdminForm
+from .ad_popup import SETTING_KEY as POPUP_SETTING_KEY, PopupAdForm, campaign_status, local_date, popup_config, popup_setting
 from .social_whatsapp import (
     DEFAULT_CAPTION_TEMPLATE,
     auto_send_post_to_whatsapp,
@@ -809,6 +814,10 @@ def inject_admin_helpers():
     }
 
 
+from .recovery import register_recovery_routes
+register_recovery_routes(admin_bp, "paranapop")
+
+
 @admin_bp.get("/login")
 def login():
     form = LoginForm()
@@ -824,7 +833,12 @@ def login_post():
             if not getattr(user, 'is_active', True):
                 flash('Este usuário está desativado. Fale com o administrador.', 'danger')
                 return render_template("admin/login.html", form=form)
+            owner_email = (os.getenv("ADMIN_EMAIL") or "").strip().lower()
+            if not user.whatsapp and user.email != owner_email:
+                flash('Peça ao administrador para cadastrar seu WhatsApp antes de entrar.', 'danger')
+                return render_template("admin/login.html", form=form)
             login_user(user)
+            session["admin_password_stamp"] = hmac.new(current_app.secret_key.encode(), user.password_hash.encode(), hashlib.sha256).hexdigest()
             return redirect(url_for("admin.dashboard"))
         flash("Email ou senha inválidos.", "danger")
     return render_template("admin/login.html", form=form)
@@ -1481,17 +1495,20 @@ def users_new():
     if request.method == 'POST':
         email = (request.form.get('email') or '').strip().lower()
         password = request.form.get('password') or ''
+        whatsapp = (request.form.get('whatsapp') or '').strip()
         is_admin = bool(request.form.get('is_admin'))
         is_active = bool(request.form.get('is_active'))
 
-        if not email:
+        if whatsapp and not re.fullmatch(r'\+[1-9][0-9]{7,14}', whatsapp):
+            flash('Informe o WhatsApp no formato +5546999999999.', 'danger')
+        elif not email:
             flash('Informe o e-mail do usuário.', 'danger')
         elif len(password) < 4:
             flash('A senha precisa ter pelo menos 4 caracteres.', 'danger')
         elif User.query.filter_by(email=email).first():
             flash('Já existe um usuário com esse e-mail.', 'danger')
         else:
-            user_obj = User(email=email, is_admin=is_admin, is_active=is_active)
+            user_obj = User(email=email, whatsapp=whatsapp or None, is_admin=is_admin, is_active=is_active)
             user_obj.set_password(password)
             db.session.add(user_obj)
             db.session.commit()
@@ -1511,10 +1528,13 @@ def users_edit(user_id):
     if request.method == 'POST':
         email = (request.form.get('email') or '').strip().lower()
         password = request.form.get('password') or ''
+        whatsapp = (request.form.get('whatsapp') or '').strip()
         is_admin = bool(request.form.get('is_admin'))
         is_active = bool(request.form.get('is_active'))
 
-        if not email:
+        if whatsapp and not re.fullmatch(r'\+[1-9][0-9]{7,14}', whatsapp):
+            flash('Informe o WhatsApp no formato +5546999999999.', 'danger')
+        elif not email:
             flash('Informe o e-mail do usuário.', 'danger')
         elif User.query.filter(User.email == email, User.id != user_obj.id).first():
             flash('Já existe outro usuário com esse e-mail.', 'danger')
@@ -1523,6 +1543,7 @@ def users_edit(user_id):
         elif user_obj.id == current_user.id and not is_active:
             flash('Você não pode desativar seu próprio usuário.', 'danger')
         else:
+            user_obj.whatsapp = whatsapp or None
             user_obj.email = email
             user_obj.is_admin = is_admin
             user_obj.is_active = is_active
@@ -1928,7 +1949,8 @@ def _whatsapp_menu_slot_payload(slot: AdSlot) -> dict:
 
 @admin_bp.post("/api/whatsapp-menu/action")
 def whatsapp_menu_action_api():
-    data = request.get_json(silent=True) or {}
+    multipart = request.mimetype == 'multipart/form-data'
+    data = request.form if multipart else (request.get_json(silent=True) or {})
     if not _authorized_bot_request(data):
         return jsonify({"ok": False, "message": "Token do Menu Admin inválido."}), 401
 
@@ -1967,12 +1989,17 @@ def whatsapp_menu_action_api():
                 return jsonify({"ok": False, "message": "Título muito curto."}), 400
             if len(content) < 20:
                 return jsonify({"ok": False, "message": "Texto da matéria muito curto."}), 400
+            if len(title) > 500:
+                return jsonify({"ok": False, "message": "O título deve ter até 500 caracteres."}), 400
+            cover = request.files.get('image') if multipart else None
+            if multipart and not cover:
+                return jsonify({"ok": False, "message": "Envie a foto de capa."}), 400
             now = datetime.utcnow()
             post = Post(
                 source="local",
                 title=title,
                 slug=_ensure_unique_slug(Post, title),
-                excerpt=(data.get("excerpt") or _excerpt_from_text(content)).strip(),
+                excerpt=(data.get("excerpt", "") if multipart else (data.get("excerpt") or _excerpt_from_text(content))).strip(),
                 content_html=_plain_text_to_html(content),
                 featured_image=(data.get("featured_image") or "").strip(),
                 author_name="Redação",
@@ -1984,6 +2011,15 @@ def whatsapp_menu_action_api():
                 category = Category.query.get(int(category_id))
                 if category:
                     post.categories = [category]
+            if cover:
+                try:
+                    post.featured_image = _save_upload(cover, 'posts')
+                except RequestEntityTooLarge:
+                    return jsonify({'ok': False, 'message': 'A foto excede o limite de tamanho.'}), 413
+                except ValueError:
+                    return jsonify({'ok': False, 'message': 'Use uma foto JPG, PNG ou WebP válida.'}), 400
+                if not post.featured_image:
+                    return jsonify({'ok': False, 'message': 'Não foi possível salvar a foto de capa.'}), 400
             db.session.add(post)
             db.session.commit()
             if _hub_config().get("enabled"):
@@ -2419,7 +2455,68 @@ def ads_editor():
         return r
     slots = AdSlot.query.order_by(AdSlot.key.asc()).all()
     slot_cards = [_slot_card_data(slot) for slot in slots]
-    return render_template("admin/ads_editor.html", slot_cards=slot_cards, **_common_admin_context("ads"))
+    return render_template("admin/ads_editor.html", slot_cards=slot_cards,
+                           popup_status=campaign_status(popup_config(popup_setting())),
+                           **_common_admin_context("ads"))
+
+
+@admin_bp.route("/ads/popup", methods=["GET", "POST"])
+@login_required
+def ads_popup():
+    denied = _require_admin()
+    if denied:
+        return denied
+    setting = popup_setting(lock=request.method == "POST")
+    config = popup_config(setting)
+    initial = {
+        **config, "starts_at": local_date(config["starts_at"]), "ends_at": local_date(config["ends_at"]),
+    } if request.method == "GET" else None
+    form = PopupAdForm(data=initial)
+
+    def page(status=200):
+        return render_template("admin/ads_popup.html", form=form, popup=config, popup_status=campaign_status(config),
+                               **_common_admin_context("ads")), status
+
+    if request.method == "GET":
+        return page()
+    if not form.validate_on_submit():
+        return page(400)
+    if (form.revision.data or "") != config["revision"]:
+        flash("Outra edição foi salva. Recarregue a página para ver a campanha atual.", "warning")
+        return page(409)
+    has_upload = bool(form.image.data and form.image.data.filename)
+    image = "" if form.remove_image.data else config["image"]
+    if form.enabled.data and not (image or has_upload):
+        form.image.errors = ["Envie uma arte para ativar a campanha."]
+        return page(400)
+    uploaded = ""
+    if has_upload:
+        try:
+            uploaded = _save_upload(form.image.data, "popup-ads")
+        except (ValueError, OSError):
+            form.image.errors = ["Não foi possível salvar a imagem. Use JPG, PNG, WebP ou GIF dentro do limite de upload."]
+            return page(400)
+        image = uploaded
+    values = {
+        "enabled": form.enabled.data, "image": image, "title": (form.title.data or "").strip(),
+        "link": (form.link.data or "").strip(), "seconds": form.seconds.data,
+        "starts_at": form.schedule(form.starts_at), "ends_at": form.schedule(form.ends_at),
+        "scope": form.scope.data, "frequency": form.frequency.data, "revision": uuid4().hex,
+    }
+    if setting is None:
+        setting = SiteSetting(key=POPUP_SETTING_KEY)
+        db.session.add(setting)
+    setting.value = json.dumps(values, ensure_ascii=False)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        if uploaded:
+            _delete_local_media(uploaded)
+        flash("Outra edição foi salva. Recarregue a página antes de tentar novamente.", "warning")
+        return page(409)
+    flash("Campanha do banner pop-up salva.", "success")
+    return redirect(url_for("admin.ads_popup"))
 
 
 @admin_bp.get("/ads/<int:slot_id>/manage")
