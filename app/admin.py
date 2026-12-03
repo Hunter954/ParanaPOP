@@ -17,6 +17,7 @@ from flask_login import login_user, logout_user, login_required, current_user
 from sqlalchemy import func, desc, or_, case, distinct
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only, selectinload
+from werkzeug.exceptions import RequestEntityTooLarge
 from .storage import delete_media, is_managed_media_url, list_media_files, local_path_from_url, media_root, normalize_media_url, rewrite_media_urls, save_file_storage, save_bytes, save_stream
 
 from .models import db, User, AdSlot, SiteSetting, PageView, Post, Category, post_categories, AnalyticsSession
@@ -1948,7 +1949,8 @@ def _whatsapp_menu_slot_payload(slot: AdSlot) -> dict:
 
 @admin_bp.post("/api/whatsapp-menu/action")
 def whatsapp_menu_action_api():
-    data = request.get_json(silent=True) or {}
+    multipart = request.mimetype == 'multipart/form-data'
+    data = request.form if multipart else (request.get_json(silent=True) or {})
     if not _authorized_bot_request(data):
         return jsonify({"ok": False, "message": "Token do Menu Admin inválido."}), 401
 
@@ -1987,12 +1989,17 @@ def whatsapp_menu_action_api():
                 return jsonify({"ok": False, "message": "Título muito curto."}), 400
             if len(content) < 20:
                 return jsonify({"ok": False, "message": "Texto da matéria muito curto."}), 400
+            if len(title) > 500:
+                return jsonify({"ok": False, "message": "O título deve ter até 500 caracteres."}), 400
+            cover = request.files.get('image') if multipart else None
+            if multipart and not cover:
+                return jsonify({"ok": False, "message": "Envie a foto de capa."}), 400
             now = datetime.utcnow()
             post = Post(
                 source="local",
                 title=title,
                 slug=_ensure_unique_slug(Post, title),
-                excerpt=(data.get("excerpt") or _excerpt_from_text(content)).strip(),
+                excerpt=(data.get("excerpt", "") if multipart else (data.get("excerpt") or _excerpt_from_text(content))).strip(),
                 content_html=_plain_text_to_html(content),
                 featured_image=(data.get("featured_image") or "").strip(),
                 author_name="Redação",
@@ -2004,6 +2011,15 @@ def whatsapp_menu_action_api():
                 category = Category.query.get(int(category_id))
                 if category:
                     post.categories = [category]
+            if cover:
+                try:
+                    post.featured_image = _save_upload(cover, 'posts')
+                except RequestEntityTooLarge:
+                    return jsonify({'ok': False, 'message': 'A foto excede o limite de tamanho.'}), 413
+                except ValueError:
+                    return jsonify({'ok': False, 'message': 'Use uma foto JPG, PNG ou WebP válida.'}), 400
+                if not post.featured_image:
+                    return jsonify({'ok': False, 'message': 'Não foi possível salvar a foto de capa.'}), 400
             db.session.add(post)
             db.session.commit()
             if _hub_config().get("enabled"):
