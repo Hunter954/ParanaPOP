@@ -2187,7 +2187,7 @@ def whatsapp_page():
         return r
     cfg = whatsapp_settings()
     status = get_whatsapp_status() if cfg.get("service_url") else None
-    groups = get_whatsapp_groups() if cfg.get("service_url") else None
+    groups = get_whatsapp_groups() if status and status.ok and (status.data or {}).get("connected") else None
     return render_template(
         "admin/whatsapp.html",
         cfg=cfg,
@@ -2196,6 +2196,22 @@ def whatsapp_page():
         default_caption_template=DEFAULT_CAPTION_TEMPLATE,
         **_common_admin_context("whatsapp"),
     )
+
+
+@admin_bp.get("/whatsapp/connection")
+@login_required
+def whatsapp_connection():
+    if not current_user.is_admin:
+        abort(403)
+    status = get_whatsapp_status()
+    data = status.data or {}
+    connected = status.ok and data.get("connected") is True
+    qr = data.get("qr_data_url") if status.ok and not connected else None
+    if not isinstance(qr, str) or len(qr) > 100_000 or not re.fullmatch(r"data:image/png;base64,[A-Za-z0-9+/]+={0,2}", qr):
+        qr = None
+    response = jsonify(ok=status.ok, connected=connected, qr=qr)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @admin_bp.post("/whatsapp/settings")
