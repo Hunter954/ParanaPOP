@@ -9,7 +9,7 @@
     <div class="panel-head">
       <div>
         <h2>Conexão do serviço</h2>
-        <p>Este painel controla o serviço WhatsApp separado. Depois vamos subir o Baileys em outro serviço/repositório no Railway.</p>
+        <p>O WhatsApp vinculado aqui é compartilhado pelos portais.</p>
       </div>
     </div>
 
@@ -78,27 +78,18 @@
     <div class="panel-head">
       <div>
         <h2>Status e teste</h2>
-        <p>Quando o serviço Node/Baileys estiver online, o status, QR Code e grupos aparecem aqui.</p>
+        <p>O painel atualiza o status e exibe o QR Code quando é preciso vincular o aparelho.</p>
       </div>
     </div>
 
     <div class="vstack gap-3">
-      <div class="preview-box" style="padding:14px 16px;">
+      <div class="preview-box" id="whatsappConnection" data-status-url="{{ url_for('admin.whatsapp_connection') }}" style="padding:14px 16px;">
         <div class="small text-muted mb-1">Status</div>
-        {% if status %}
-          {% if status.ok %}
-            {% set st = status.data or {} %}
-            <div><strong>{{ st.status or st.state or status.message }}</strong></div>
-            {% if st.phone %}<div class="text-muted small">Número: {{ st.phone }}</div>{% endif %}
-            {% if st.qr %}
-              <div class="alert alert-warning mt-3 mb-0">QR Code aguardando leitura no serviço WhatsApp. No serviço novo, vamos retornar uma imagem/base64 aqui.</div>
-            {% endif %}
-          {% else %}
-            <div class="text-danger"><strong>{{ status.message }}</strong></div>
-          {% endif %}
-        {% else %}
-          <div class="text-muted"><strong>Informe a URL do serviço para consultar.</strong></div>
-        {% endif %}
+        <strong id="whatsappConnectionStatus" role="status">{{ 'Conectado' if status and status.ok and status.data and status.data.connected else 'Consultando conexão…' }}</strong>
+        <div id="whatsappPairing" class="mt-3" hidden>
+          <p>No celular do bot, abra <strong>Aparelhos conectados → Conectar um aparelho</strong> e escaneie este QR Code.</p>
+          <img id="whatsappPairingImage" width="320" height="320" class="img-fluid rounded border" alt="QR Code para vincular o WhatsApp">
+        </div>
       </div>
 
       <form method="post" action="{{ url_for('admin.whatsapp_test') }}" class="preview-box" style="padding:14px 16px;">
@@ -107,15 +98,6 @@
         <button class="btn btn-outline-dark" type="submit"><i class="bi bi-send me-1"></i>Enviar teste</button>
       </form>
 
-      <div class="preview-box" style="padding:14px 16px;">
-        <div class="small text-muted mb-2">Contrato esperado do serviço externo</div>
-        <ul class="mb-0 small">
-          <li><code>GET /status</code> para conexão e QR Code.</li>
-          <li><code>GET /groups</code> para listar grupos.</li>
-          <li><code>POST /send-message</code> para teste.</li>
-          <li><code>POST /send-news</code> para enviar as 3 artes + descrição.</li>
-        </ul>
-      </div>
     </div>
   </section>
 </div>
@@ -155,6 +137,39 @@
   {{ super() }}
   <script>
     document.addEventListener('DOMContentLoaded', function () {
+      const connection = document.getElementById('whatsappConnection');
+      const status = document.getElementById('whatsappConnectionStatus');
+      const pairing = document.getElementById('whatsappPairing');
+      const image = document.getElementById('whatsappPairingImage');
+
+      async function refreshConnection() {
+        let data = {};
+        try {
+          const response = await fetch(connection.dataset.statusUrl, {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(8000)
+          });
+          if (response.redirected || response.status === 403) {
+            pairing.hidden = true;
+            image.removeAttribute('src');
+            status.textContent = 'Entre novamente no painel para ver a conexão.';
+            return;
+          }
+          if (response.ok) data = await response.json();
+        } catch {
+          // O serviço pode estar reiniciando.
+        }
+        pairing.hidden = !data.qr;
+        if (data.qr && image.getAttribute('src') !== data.qr) image.src = data.qr;
+        if (!data.qr) image.removeAttribute('src');
+        const label = data.connected ? 'Conectado' : data.qr ? 'Aguardando leitura do QR Code'
+          : data.ok ? 'Desconectado. Aguardando o serviço gerar o QR Code.'
+          : 'Serviço indisponível. Tentando novamente…';
+        if (status.textContent !== label) status.textContent = label;
+        setTimeout(refreshConnection, data.connected ? 15000 : 5000);
+      }
+
+      refreshConnection();
       document.querySelectorAll('.js-select-group').forEach(function (button) {
         button.addEventListener('click', function () {
           const id = button.getAttribute('data-id') || '';
