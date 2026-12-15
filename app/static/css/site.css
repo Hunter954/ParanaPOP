@@ -1301,3 +1301,9 @@ body,
     border-radius:0;
   }
 }
+
+/* Top placement matches the Foz 1000 Grau masthead. */
+.site-header-container .header-banner--desktop{max-width:none;aspect-ratio:1170/250}
+.header-banner--desktop .ad-placeholder{height:auto;min-height:0;aspect-ratio:1170/250}
+@media(min-width:992px){.site-header-container .brand-row{grid-template-columns:154px minmax(0,1fr);gap:24px}}
+@media(max-width:420px){.site-header-container .header-panels{margin-inline:-2px}}
