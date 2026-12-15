@@ -234,6 +234,7 @@ def _slot_card_data(slot: AdSlot) -> dict:
         'dimensions': meta.get('dimensions', 'Consulte a arte usada no site'),
         'interval_seconds': payload['interval_seconds'],
         'banner_count': len(payload['banners']),
+        'preview_logo': normalize_media_url(_setting('logo_url', '')) if slot.key == 'header_top' else '',
         'cover_image': payload['banners'][0]['image'] if payload['banners'] else '',
         'mode': payload['mode'],
     }

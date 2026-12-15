@@ -45,13 +45,8 @@
 
     <div class="ads-site-preview">
       {% for item in slot_cards if item.slot.key == 'header_top' %}
-      <a class="ads-preview-slot ads-preview-slot--wide" href="{{ url_for('admin.ads_manage', slot_id=item.slot.id) }}">
-        <span class="ads-preview-badge">{{ item.label }}</span>
-        <div class="ads-preview-art {% if item.cover_image %}has-image{% endif %}">{% if item.cover_image %}<img src="{{ item.cover_image }}" alt="{{ item.label }}">{% else %}<strong>{{ item.label }}</strong><small>{{ item.hint }} • {{ item.dimensions }}</small>{% endif %}</div>
-        <div class="ads-preview-meta"><strong>{{ item.dimensions }}</strong><span>{{ item.banner_count }} banner(s) • {{ item.interval_seconds }}s • {{ 'Ativo' if item.slot.is_active else 'Desativado' }}</span></div>
-      </a>
+        {% with editing=false %}{% include 'admin/_top_ad_preview.html' %}{% endwith %}
       {% endfor %}
-
       <div class="ads-home-preview-grid">
         <div class="ads-home-preview-main">
           {% for key in ['home_top', 'home_mid', 'home_bottom'] %}

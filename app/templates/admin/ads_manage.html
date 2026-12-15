@@ -3,7 +3,11 @@
 {% block page_title %}{{ slot_data.label }}{% endblock %}
 {% block page_subtitle %}{{ slot_data.hint }} • Medida recomendada: {{ slot_data.dimensions }}{% endblock %}
 {% block admin_content %}
-<section class="ads-manage-layout">
+{% set is_top = slot.key == 'header_top' %}
+{% if is_top %}
+  {% with item=slot_data, editing=true %}{% include 'admin/_top_ad_preview.html' %}{% endwith %}
+{% endif %}
+<section class="ads-manage-layout{% if is_top %} top-edit{% endif %}">
   <form class="panel-card" method="post" enctype="multipart/form-data" id="adsManageForm">
     <div class="panel-head">
       <div>
@@ -45,15 +49,20 @@
       </label>
     </div>
 
+    {% if is_top %}
+    <div class="ads-manage-note">Selecione a imagem para ver a prévia antes de salvar. Use “Ver no topo” para comparar os banners da rotação.</div>
+    {% else %}
     <div class="ads-manage-note">
       <i class="bi bi-info-circle"></i> Pode deixar mais de um banner nesse mesmo local. O sistema faz a rotação automaticamente no site e a arte ideal para esse espaço é <strong>{{ slot_data.dimensions }}</strong>.
     </div>
 
+    {% endif %}
     <div class="ads-banner-list" data-banner-list>
       {% for banner in payload.banners %}
       <div class="ads-banner-item" data-banner-item>
         <div class="ads-banner-item-head">
           <strong>Banner</strong>
+        {% if is_top %}<button type="button" class="btn btn-sm btn-outline-dark ms-auto me-2" data-preview-banner>Ver no topo</button>{% endif %}
           <button class="btn btn-sm btn-outline-danger" type="button" data-remove-banner>Remover</button>
         </div>
         <div class="row g-3">
@@ -94,6 +103,7 @@
     {% endif %}
   </form>
 
+  {% if not is_top %}
   <aside class="panel-card ads-manage-preview">
     <div class="panel-head">
       <div><h2>Prévia rápida</h2><p>Referência visual do formato desse espaço.</p></div>
@@ -104,12 +114,14 @@
       <div class="ads-preview-meta"><strong>{{ slot_data.dimensions }}</strong><span>{{ payload.banners|length }} banner(s) • {{ payload.interval_seconds or 5 }}s de rotação</span></div>
     </div>
   </aside>
+  {% endif %}
 </section>
 
 <template id="bannerItemTemplate">
   <div class="ads-banner-item" data-banner-item>
     <div class="ads-banner-item-head">
       <strong>Banner</strong>
+        {% if is_top %}<button type="button" class="btn btn-sm btn-outline-dark ms-auto me-2" data-preview-banner>Ver no topo</button>{% endif %}
       <button class="btn btn-sm btn-outline-danger" type="button" data-remove-banner>Remover</button>
     </div>
     <div class="row g-3">
@@ -121,7 +133,7 @@
       <div class="col-lg-4">
         <label class="form-label">Enviar imagem</label>
         <input class="form-control" type="file" name="banner_image[]" accept=".jpg,.jpeg,.png,.webp,.gif,.svg">
-        <div class="form-text">Envie a arte desse banner.</div>
+        <div class="form-text">{% if is_top %}Arte recomendada · {{ slot_data.dimensions }}{% else %}Envie a arte desse banner.{% endif %}</div>
       </div>
       <div class="col-lg-4">
         <label class="form-label">Título interno</label>
@@ -137,6 +149,68 @@
 {% endblock %}
 
 {% block extra_js %}
+{% if slot.key == 'header_top' %}
+<script>
+(() => {
+  const demo=document.querySelector('[data-live-top]');
+  const list=document.querySelector('[data-banner-list]');
+  const row=demo.querySelector('.top-ad-demo__row');
+  const art=row.querySelector('.top-ad-demo__art');
+  const status=demo.querySelector('[data-art-status]');
+  const buttons=demo.querySelectorAll('[data-device]');
+  const urls=new Map();
+  let active;
+  function device(phone){
+    row.classList.toggle('is-phone',phone);
+    buttons.forEach(b=>b.setAttribute('aria-pressed',String(phone===(b.dataset.device==='phone'))));
+    demo.querySelector('[data-display-size]').textContent=phone?'Exemplo em tela de 390 px · 370 × 79 px':'Exibição em escala · até 950 × 203 px';
+  }
+  device(matchMedia('(max-width:767px)').matches);
+  buttons.forEach(b=>b.onclick=()=>device(b.dataset.device==='phone'));
+  function show(item){
+    if(!item)return;
+    active=item;
+    const items=[...list.querySelectorAll('[data-banner-item]')];
+    items.forEach(x=>x.classList.toggle('is-previewed',x===item));
+    const file=item.querySelector('input[type=file]').files[0];
+    const existing=item.querySelector('input[type=hidden]').value;
+    const thumb=item.querySelector('.ads-current-image');
+    const previous=urls.get(item);
+    if(previous && previous.file!==file){URL.revokeObjectURL(previous.url);urls.delete(item)}
+    if(file&&!urls.has(item))urls.set(item,{file,url:URL.createObjectURL(file)});
+    const src=urls.get(item)?.url||existing;
+    const label='Banner '+(items.indexOf(item)+1);
+    status.removeAttribute('data-size-warning');
+    status.textContent=label+' · '+(src?'Carregando imagem…':'Selecione uma imagem para conferir o resultado.');
+    thumb.classList.toggle('has-image',Boolean(src));
+    if(!src){
+      const empty=document.createElement('span');empty.textContent='1170 × 250 px';
+      art.replaceChildren(empty);thumb.replaceChildren(empty.cloneNode(true));return;
+    }
+    const img=new Image();img.alt=label;
+    img.onload=()=>{
+      if(!art.contains(img))return;
+      const w=img.naturalWidth,h=img.naturalHeight;
+      const mismatch=Math.abs(w/h-1170/250)>0.01;
+      status.toggleAttribute('data-size-warning',mismatch);
+      status.textContent=label+' · '+w+' × '+h+' px'+(mismatch?' · Esta proporção pode cortar parte da arte no site.':'')+(file?' · Alteração ainda não salva.':'');
+    };
+    img.onerror=()=>{if(art.contains(img))status.textContent='Não foi possível exibir a imagem selecionada.'};
+    art.replaceChildren(img);img.src=src;thumb.replaceChildren(img.cloneNode());
+  }
+  list.addEventListener('change',e=>{if(e.target.type==='file')show(e.target.closest('[data-banner-item]'))});
+  list.addEventListener('click',e=>{
+    const btn=e.target.closest('[data-preview-banner]');
+    if(btn){show(btn.closest('[data-banner-item]'));demo.scrollIntoView({block:'center'})}
+  });
+  new MutationObserver(()=>{
+    for(const [item,data] of urls)if(!list.contains(item)){URL.revokeObjectURL(data.url);urls.delete(item)}
+    show(list.contains(active)?active:list.querySelector('[data-banner-item]'));
+  }).observe(list,{childList:true});
+  show(list.querySelector('[data-banner-item]'));
+})();
+</script>
+{% endif %}
 <script>
 (function(){
   const list = document.querySelector('[data-banner-list]');
